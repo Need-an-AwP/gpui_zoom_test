@@ -135,6 +135,7 @@ struct Background {
     // 1u is LinearGradient
     // 2u is PatternSlash
     // 3u is Checkerboard
+    // 4u is Grid
     tag: u32,
     // 0u is sRGB linear color
     // 1u is Oklab color
@@ -407,6 +408,9 @@ fn prepare_gradient_color(tag: u32, color_space: u32,
 
     if (tag == 0u || tag == 2u || tag == 3u) {
         result.solid = hsla_to_rgba(solid);
+    } else if (tag == 4u) {
+        result.solid = hsla_to_rgba(solid);
+        result.color0 = hsla_to_rgba(colors[0].color);
     } else if (tag == 1u) {
         // The hsla_to_rgba is returns a linear sRGB color
         result.color0 = hsla_to_rgba(colors[0].color);
@@ -508,6 +512,29 @@ fn gradient_color(background: Background, position: vec2<f32>, bounds: Bounds,
 
             background_color = solid_color;
             background_color.a *= saturate(should_be_colored);
+        }
+        case 4u: {
+            // Fixed line grid:
+            // solid_color: line color (linear RGBA)
+            // color0: base fill color (linear RGBA)
+            // gradient_angle_or_pattern_height: cell spacing in device px
+            // colors[0].percentage / colors[1].percentage: pan offset (x, y) in device px
+            // colors[1].color.h: line width in device px
+            let spacing = max(background.gradient_angle_or_pattern_height, 1.0);
+            let offset = vec2<f32>(background.colors[0].percentage, background.colors[1].percentage);
+            let half_width = max(background.colors[1].color.h, 1.0) * 0.5;
+            let relative_position = position - bounds.origin - offset - vec2<f32>(0.5);
+            let cell = relative_position - spacing * round(relative_position / spacing);
+            let dist = min(abs(cell.x), abs(cell.y));
+            let line_coverage = saturate(half_width + 0.5 - dist);
+            let line_alpha = solid_color.a * line_coverage;
+            let out_alpha = line_alpha + color0.a * (1.0 - line_alpha);
+            let out_rgb = select(
+                vec3<f32>(0.0),
+                (solid_color.rgb * line_alpha + color0.rgb * color0.a * (1.0 - line_alpha)) / out_alpha,
+                out_alpha > 0.0
+            );
+            background_color = vec4<f32>(out_rgb, out_alpha);
         }
     }
 

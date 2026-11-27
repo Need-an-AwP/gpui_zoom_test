@@ -5167,13 +5167,17 @@ impl Window {
         let opacity = self.element_opacity();
         let snapped_bounds = self.snap_bounds(quad.bounds);
         let snapped_border_widths = self.snap_border_widths(quad.border_widths);
+        let scale_factor = self.scale_factor();
         let quad = Quad {
             order: 0,
             bounds: snapped_bounds,
             content_mask: self.snapped_content_mask(),
-            background: quad.background.opacity(opacity),
+            background: quad
+                .background
+                .opacity(opacity)
+                .scale_for_device_pixels(scale_factor),
             border_color: quad.border_color.opacity(opacity),
-            corner_radii: quad.corner_radii.scale(self.scale_factor()),
+            corner_radii: quad.corner_radii.scale(scale_factor),
             border_widths: snapped_border_widths,
             border_style: quad.border_style,
         };

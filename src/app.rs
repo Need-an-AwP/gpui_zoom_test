@@ -8,7 +8,6 @@ use gpui_fps::fps_monitor;
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::SelectEvent;
 use gpui_kit::component::slider::{SliderEvent, SliderState};
-use gpui_kit::component::{black, white};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 #[cfg(not(target_family = "wasm"))]
@@ -184,10 +183,13 @@ impl Render for CanvasWorkspace {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .bg(linear_gradient(
-                        135.0,
-                        linear_color_stop(black(), 0.2),
-                        linear_color_stop(white(), 0.8),
+                    .bg(canvas_grid(
+                        rgb(0xf4f4f5),
+                        rgba(0x0000001f),
+                        if zoom > 0.5 { 80.0 * zoom } else { 40.0 * zoom },
+                        1.0,
+                        pan.x.as_f32(),
+                        pan.y.as_f32(),
                     ))
                     // .when(is_dragging, |this| this.cursor(CursorStyle::Crosshair))// not working on windows
                     // .on_mouse_down(

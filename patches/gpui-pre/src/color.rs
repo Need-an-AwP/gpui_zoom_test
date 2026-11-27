@@ -747,6 +747,7 @@ pub(crate) enum BackgroundTag {
     LinearGradient = 1,
     PatternSlash = 2,
     Checkerboard = 3,
+    Grid = 4,
 }
 
 /// A color space for color interpolation.
@@ -805,6 +806,16 @@ impl std::fmt::Debug for Background {
                 "Checkerboard({:?}, {})",
                 self.solid, self.gradient_angle_or_pattern_height
             ),
+            BackgroundTag::Grid => write!(
+                f,
+                "Grid(bg={:?}, line={:?}, spacing={}, width={}, offset=({}, {}))",
+                self.colors[0].color,
+                self.solid,
+                self.gradient_angle_or_pattern_height,
+                self.colors[1].color.h,
+                self.colors[0].percentage,
+                self.colors[1].percentage,
+            ),
         }
     }
 }
@@ -843,6 +854,39 @@ pub fn checkerboard(color: impl Into<Hsla>, size: f32) -> Background {
         tag: BackgroundTag::Checkerboard,
         solid: color.into(),
         gradient_angle_or_pattern_height: size,
+        ..Default::default()
+    }
+}
+
+/// Creates a fixed line grid background with a base fill color, line color,
+/// cell spacing, line width, and pan offset (all in logical pixels).
+pub fn canvas_grid(
+    background: impl Into<Hsla>,
+    line_color: impl Into<Hsla>,
+    spacing: f32,
+    line_width: f32,
+    offset_x: f32,
+    offset_y: f32,
+) -> Background {
+    Background {
+        tag: BackgroundTag::Grid,
+        solid: line_color.into(),
+        gradient_angle_or_pattern_height: spacing,
+        colors: [
+            LinearColorStop {
+                color: background.into(),
+                percentage: offset_x,
+            },
+            LinearColorStop {
+                color: Hsla {
+                    h: line_width,
+                    s: 0.0,
+                    l: 0.0,
+                    a: 0.0,
+                },
+                percentage: offset_y,
+            },
+        ],
         ..Default::default()
     }
 }
@@ -943,7 +987,21 @@ impl Background {
             BackgroundTag::LinearGradient => self.colors.iter().all(|c| c.color.is_transparent()),
             BackgroundTag::PatternSlash => self.solid.is_transparent(),
             BackgroundTag::Checkerboard => self.solid.is_transparent(),
+            BackgroundTag::Grid => {
+                self.solid.is_transparent() && self.colors[0].color.is_transparent()
+            }
         }
+    }
+
+    /// Scales logical-pixel procedural pattern parameters into device pixels.
+    pub(crate) fn scale_for_device_pixels(mut self, scale_factor: f32) -> Self {
+        if self.tag == BackgroundTag::Grid {
+            self.gradient_angle_or_pattern_height *= scale_factor;
+            self.colors[0].percentage *= scale_factor;
+            self.colors[1].percentage *= scale_factor;
+            self.colors[1].color.h *= scale_factor;
+        }
+        self
     }
 }
 
