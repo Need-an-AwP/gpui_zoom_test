@@ -3580,6 +3580,24 @@ impl Window {
         ret
     }
 
+    /// Runs `f` during paint, then multiplies `opacity` into primitives recorded since the start
+    /// without altering `element_opacity` or `primitive_log`.
+    ///
+    /// Because `element_opacity` remains unchanged during `prepaint` and `paint`, cached views
+    /// inside `f` keep hitting their cache while dynamically fading on screen.
+    #[inline]
+    pub fn with_opacity_paint<R>(
+        &mut self,
+        opacity: f32,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+        let cp = self.next_frame.scene.checkpoint();
+        let ret = f(self);
+        self.next_frame.scene.apply_opacity_since(cp, opacity);
+        ret
+    }
+
     /// The line height associated with the current text style.
     pub fn line_height(&self) -> Pixels {
         self.text_style().line_height_in_pixels(self.rem_size())
@@ -10691,6 +10709,138 @@ mod tests {
         // the hover.
         let widen = |root: &mut Root, _: &mut Window, _: &mut Context<Root>| root.width = px(300.);
         assert_eq!(update_and_draw(window, &child, cx, widen).0, 1.);
+    }
+
+    #[gpui::test]
+    fn with_opacity_paint_preserves_view_cache(cx: &mut TestAppContext) {
+        struct OpacityPaintWrapper {
+            opacity: f32,
+            child: AnyElement,
+        }
+
+        impl IntoElement for OpacityPaintWrapper {
+            type Element = Self;
+            fn into_element(self) -> Self::Element {
+                self
+            }
+        }
+
+        impl Element for OpacityPaintWrapper {
+            type RequestLayoutState = ();
+            type PrepaintState = ();
+
+            fn id(&self) -> Option<ElementId> {
+                None
+            }
+
+            fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+                None
+            }
+
+            fn request_layout(
+                &mut self,
+                _: Option<&GlobalElementId>,
+                _: Option<&InspectorElementId>,
+                window: &mut Window,
+                cx: &mut App,
+            ) -> (LayoutId, ()) {
+                let child_id = self.child.request_layout(window, cx);
+                (window.request_layout(Style::default(), [child_id], cx), ())
+            }
+
+            fn prepaint(
+                &mut self,
+                _: Option<&GlobalElementId>,
+                _: Option<&InspectorElementId>,
+                _: Bounds<Pixels>,
+                _: &mut (),
+                window: &mut Window,
+                cx: &mut App,
+            ) {
+                self.child.prepaint(window, cx);
+            }
+
+            fn paint(
+                &mut self,
+                _: Option<&GlobalElementId>,
+                _: Option<&InspectorElementId>,
+                _: Bounds<Pixels>,
+                _: &mut (),
+                _: &mut (),
+                window: &mut Window,
+                cx: &mut App,
+            ) {
+                window.with_opacity_paint(self.opacity, |window| {
+                    self.child.paint(window, cx);
+                });
+            }
+        }
+
+        struct Child {
+            renders: usize,
+        }
+
+        impl Render for Child {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders += 1;
+                div().size_full().bg(crate::rgb(0xff0000))
+            }
+        }
+
+        struct Root {
+            opacity: f32,
+            child: crate::Entity<Child>,
+        }
+
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                OpacityPaintWrapper {
+                    opacity: self.opacity,
+                    child: self
+                        .child
+                        .clone()
+                        .cached(crate::StyleRefinement::default().size(px(100.)))
+                        .into_any_element(),
+                }
+            }
+        }
+
+        fn set_opacity_and_draw(
+            window: crate::WindowHandle<Root>,
+            child: &crate::Entity<Child>,
+            cx: &mut TestAppContext,
+            opacity: f32,
+        ) -> (Option<f32>, usize) {
+            window
+                .update(cx, |root, _, cx| {
+                    root.opacity = opacity;
+                    cx.notify();
+                })
+                .expect("update root");
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let alpha = window
+                    .rendered_frame
+                    .scene
+                    .quads
+                    .first()
+                    .map(|q| q.background.solid.a);
+                (alpha, child.read(cx).renders)
+            })
+            .expect("draw window")
+        }
+
+        let child = cx.new(|_| Child { renders: 0 });
+        let window = cx.add_window(|_, _| Root {
+            opacity: 1.0,
+            child: child.clone(),
+        });
+
+        assert_eq!(set_opacity_and_draw(window, &child, cx, 1.0), (Some(1.0), 1));
+        assert_eq!(set_opacity_and_draw(window, &child, cx, 0.5), (Some(0.5), 1));
+        assert_eq!(set_opacity_and_draw(window, &child, cx, 0.0), (None, 1));
+        assert_eq!(set_opacity_and_draw(window, &child, cx, 0.25), (Some(0.25), 1));
+        assert_eq!(set_opacity_and_draw(window, &child, cx, 1.0), (Some(1.0), 1));
     }
 }
 

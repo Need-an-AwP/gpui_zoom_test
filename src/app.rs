@@ -1,8 +1,8 @@
 use crate::canvas::{Camera, CanvasElement, CanvasFrame, ResizeAxis, SelectionOverlay};
 use crate::card::{CanvasItem, CardView, MIN_CARD_SIZE};
 use crate::hud::{
-    CardOption, CardSelectState, ZoomOption, ZoomSelectState, build_card_select, build_zoom_select,
-    build_zoom_slider, camera_hud,
+    CardOption, CardSelectState, ZoomOption, ZoomSelectState, build_card_select,
+    build_opacity_slider, build_zoom_select, build_zoom_slider, camera_hud,
 };
 use gpui_fps::fps_monitor;
 use gpui_kit::component::searchable_list::SearchableVec;
@@ -31,9 +31,12 @@ pub struct CanvasWorkspace {
     card_select: Entity<CardSelectState>,
     /// 相机 HUD 里的缩放滑块。双向数据流：滑块 <-> 相机。
     zoom_slider: Entity<SliderState>,
+    /// 相机 HUD 里的卡片透明度滑块，通过 `CanvasElement::opacity` 控制示例卡片透明度。
+    opacity_slider: Entity<SliderState>,
+    card_opacity: f32,
     /// 相机 HUD 里的缩放预设选择器。单向触发：选中 -> 曲线缩放动画。
     zoom_select: Entity<ZoomSelectState>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
     drag_start: Option<(Point<Pixels>, Point<Pixels>)>,
     items: Vec<CanvasItem>,
     selected_index: Option<usize>,
@@ -49,6 +52,7 @@ impl CanvasWorkspace {
     ) -> Self {
         let card_select = build_card_select(items.len(), grid_cols, window, cx);
         let zoom_slider = build_zoom_slider(1.0, cx);
+        let opacity_slider = build_opacity_slider(1.0, cx);
         let zoom_select = build_zoom_select(window, cx);
         let card_sub = cx.subscribe(
             &card_select,
@@ -68,6 +72,14 @@ impl CanvasWorkspace {
                 .zoom_to(value.end(), this.viewport_size.center());
             cx.notify();
         });
+        let opacity_slider_sub =
+            cx.subscribe(&opacity_slider, |this, _, event: &SliderEvent, cx| {
+                let SliderEvent::Change(value) = event else {
+                    return;
+                };
+                this.card_opacity = value.end().clamp(0.0, 1.0);
+                cx.notify();
+            });
         let zoom_select_sub = cx.subscribe(
             &zoom_select,
             |this, _, event: &SelectEvent<SearchableVec<ZoomOption>>, cx| {
@@ -82,8 +94,15 @@ impl CanvasWorkspace {
         Self {
             card_select,
             zoom_slider,
+            opacity_slider,
+            card_opacity: 1.0,
             zoom_select,
-            _subscriptions: [card_sub, zoom_slider_sub, zoom_select_sub],
+            _subscriptions: [
+                card_sub,
+                zoom_slider_sub,
+                opacity_slider_sub,
+                zoom_select_sub,
+            ],
             camera: Camera::new(1.0, Point::default()),
             viewport_size: window.viewport_size(),
             drag_start: None,
@@ -326,8 +345,10 @@ impl Render for CanvasWorkspace {
                                     },
                                 );
                                 let view = item.view.clone();
-                                CanvasElement::new(item.world_pos, child).on_measured(
-                                    move |measured, cx| {
+                                CanvasElement::new(item.world_pos, child)
+                                    .opacity(self.card_opacity)
+                                    .on_measured(
+                                        move |measured, cx| {
                                         // 只收下第一次内容测量。之后空缓存节点的回声尺寸不再回写。
                                         if view.read(cx).resolved.is_some() {
                                             return false;
@@ -369,7 +390,9 @@ impl Render for CanvasWorkspace {
             .child(camera_hud(
                 window,
                 &self.camera,
+                self.card_opacity,
                 &self.zoom_slider,
+                &self.opacity_slider,
                 &self.zoom_select,
                 &self.card_select,
             ))

@@ -101,11 +101,24 @@ pub fn build_zoom_slider(initial_zoom: f32, cx: &mut App) -> Entity<SliderState>
     })
 }
 
+/// 构建卡片透明度滑块状态，范围固定为 `[0.0, 1.0]`。
+pub fn build_opacity_slider(initial_opacity: f32, cx: &mut App) -> Entity<SliderState> {
+    cx.new(|_| {
+        SliderState::new()
+            .min(0.0)
+            .max(1.0)
+            .step(0.01)
+            .default_value(initial_opacity.clamp(0.0, 1.0))
+    })
+}
+
 /// 仅文本显示的相机 HUD，不拦截任何输入事件之外的开销。
 pub fn camera_hud(
     window: &Window,
     camera: &Camera,
+    card_opacity: f32,
     zoom_slider: &Entity<SliderState>,
+    opacity_slider: &Entity<SliderState>,
     zoom_select: &Entity<ZoomSelectState>,
     card_select: &Entity<CardSelectState>,
 ) -> impl IntoElement {
@@ -144,6 +157,8 @@ pub fn camera_hud(
         .child(row("Y", format!("{:.1}", pan.y.as_f32())))
         .child(row("ZOOM", format!("{:.3}", camera.zoom())))
         .child(Slider::new(zoom_slider))
+        .child(row("OPACITY", format!("{:.2}", card_opacity)))
+        .child(Slider::new(opacity_slider))
         .child(
             Select::new(zoom_select)
                 .id("zoom-select")

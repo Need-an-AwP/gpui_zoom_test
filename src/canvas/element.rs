@@ -8,6 +8,7 @@ use gpui_kit::{
 /// 尺寸来自子树一次 [`AnyElement::layout_as_root`]，不再接收外部写死的 size。
 pub struct CanvasElement {
     world_pos: Point<Pixels>,
+    opacity: f32,
     child: AnyElement,
     on_measured: Option<Box<dyn Fn(Size<Pixels>, &mut App) -> bool>>,
 }
@@ -16,9 +17,16 @@ impl CanvasElement {
     pub fn new(world_pos: Point<Pixels>, child: impl IntoElement) -> Self {
         Self {
             world_pos,
+            opacity: 1.0,
             child: child.into_any_element(),
             on_measured: None,
         }
+    }
+
+    /// 设置上屏后处理透明度（绕过 `element_opacity`，不触发子 View 缓存失效）。
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity.clamp(0.0, 1.0);
+        self
     }
 
     /// 布局结束后收到 Taffy 的 border-box。返回 `true` 表示尺寸已写入，需要再画一帧。
@@ -113,7 +121,9 @@ impl Element for CanvasElement {
 
         window.with_unclipped_content_mask(mask, |window| {
             window.paint_layer(world_bounds, |window| {
-                self.child.paint(window, cx);
+                window.with_opacity_paint(self.opacity, |window| {
+                    self.child.paint(window, cx);
+                });
             });
         });
     }

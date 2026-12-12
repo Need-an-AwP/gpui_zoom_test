@@ -471,6 +471,50 @@ impl Scene {
             surface.content_mask.bounds = scale_bounds(surface.content_mask.bounds, pivot, k, offset);
         }
     }
+
+    /// Multiplies opacity into all render-list primitives appended after `cp`, without
+    /// modifying `primitive_log` so cached views can be replayed with their original colors.
+    /// When `opacity <= 0.0`, the render-list slices after `cp` are truncated while keeping
+    /// `primitive_log` intact.
+    pub fn apply_opacity_since(&mut self, cp: SceneCheckpoint, opacity: f32) {
+        let factor = opacity.clamp(0.0, 1.0);
+        if (factor - 1.0).abs() <= f32::EPSILON {
+            return;
+        }
+        if factor <= f32::EPSILON {
+            self.shadows.truncate(cp.shadows);
+            self.quads.truncate(cp.quads);
+            self.paths.truncate(cp.paths);
+            self.underlines.truncate(cp.underlines);
+            self.monochrome_sprites.truncate(cp.monochrome_sprites);
+            self.subpixel_sprites.truncate(cp.subpixel_sprites);
+            self.polychrome_sprites.truncate(cp.polychrome_sprites);
+            self.surfaces.truncate(cp.surfaces);
+            return;
+        }
+        for q in &mut self.quads[cp.quads..] {
+            q.background = q.background.opacity(factor);
+            q.border_color = q.border_color.opacity(factor);
+        }
+        for s in &mut self.shadows[cp.shadows..] {
+            s.color = s.color.opacity(factor);
+        }
+        for path in &mut self.paths[cp.paths..] {
+            path.color = path.color.opacity(factor);
+        }
+        for u in &mut self.underlines[cp.underlines..] {
+            u.color = u.color.opacity(factor);
+        }
+        for m in &mut self.monochrome_sprites[cp.monochrome_sprites..] {
+            m.color = m.color.opacity(factor);
+        }
+        for m in &mut self.subpixel_sprites[cp.subpixel_sprites..] {
+            m.color = m.color.opacity(factor);
+        }
+        for p in &mut self.polychrome_sprites[cp.polychrome_sprites..] {
+            p.opacity *= factor;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Default)]
