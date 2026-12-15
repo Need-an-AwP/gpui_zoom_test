@@ -8,7 +8,6 @@ use gpui_fps::fps_monitor;
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::SelectEvent;
 use gpui_kit::component::slider::{SliderEvent, SliderState};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
@@ -21,6 +20,14 @@ struct ResizeDrag {
     index: usize,
     start_mouse: Point<Pixels>,
     start_size: Size<Pixels>,
+}
+
+/// 卡片拖动手势快照（参考 span：在世界坐标系保存抓取偏移，缩放/平移中不漂移）。
+#[derive(Clone, Copy)]
+struct MoveDrag {
+    index: usize,
+    /// 抓取点相对卡片世界原点的世界坐标偏移。
+    grab_offset: Point<Pixels>,
 }
 
 pub struct CanvasWorkspace {
@@ -41,6 +48,7 @@ pub struct CanvasWorkspace {
     items: Vec<CanvasItem>,
     selected_index: Option<usize>,
     resizing: Option<ResizeDrag>,
+    dragging_card: Option<MoveDrag>,
 }
 
 impl CanvasWorkspace {
@@ -109,7 +117,65 @@ impl CanvasWorkspace {
             items,
             selected_index: Some(0),
             resizing: None,
+            dragging_card: None,
         }
+    }
+
+    /// 屏幕坐标 → 世界坐标，与渲染使用同一份 `pan` 和 `zoom`。
+    fn screen_to_world(&self, screen: Point<Pixels>, window: &Window) -> Point<Pixels> {
+        (screen - self.camera.pan(window)) / self.camera.zoom()
+    }
+
+    /// 世界坐标命中测试（参考 span）：后绘制（更靠上）的卡片优先，尚未测量尺寸的卡片不参与命中。
+    fn hit_test_card(&self, screen: Point<Pixels>, window: &Window, cx: &App) -> Option<usize> {
+        let world = self.screen_to_world(screen, window);
+        self.items.iter().enumerate().rev().find_map(|(index, item)| {
+            let size = item.view.read(cx).resolved?;
+            let local = world - item.world_pos;
+            let inside = local.x >= Pixels::ZERO
+                && local.y >= Pixels::ZERO
+                && local.x <= size.width
+                && local.y <= size.height;
+            inside.then_some(index)
+        })
+    }
+
+    /// 检查屏幕点是否落在当前选中卡片的缩放手柄热区（右侧/下侧 8px 边带），避免 Capture 阶段抢占缩放。
+    fn is_on_selected_resize_handle(&self, screen: Point<Pixels>, window: &Window, cx: &App) -> bool {
+        let Some(idx) = self.selected_index else {
+            return false;
+        };
+        let Some(item) = self.items.get(idx) else {
+            return false;
+        };
+        let Some(resolved) = item.view.read(cx).resolved else {
+            return false;
+        };
+        let zoom = self.camera.zoom();
+        let pan = self.camera.pan(window);
+        let left = item.world_pos.x * zoom + pan.x;
+        let top = item.world_pos.y * zoom + pan.y;
+        let right = left + resolved.width * zoom;
+        let bottom = top + resolved.height * zoom;
+        let half = px(4.);
+        let on_right = screen.x >= right - half
+            && screen.x <= right + half
+            && screen.y >= top
+            && screen.y <= bottom;
+        let on_bottom = screen.y >= bottom - half
+            && screen.y <= bottom + half
+            && screen.x >= left
+            && screen.x <= right;
+        on_right || on_bottom
+    }
+
+    /// 开始拖动指定下标的卡片，记录抓取点相对卡片原点的世界偏移。
+    fn start_card_drag(&mut self, index: usize, mouse_pos: Point<Pixels>, window: &Window) {
+        let Some(item) = self.items.get(index) else {
+            return;
+        };
+        let grab_offset = self.screen_to_world(mouse_pos, window) - item.world_pos;
+        self.dragging_card = Some(MoveDrag { index, grab_offset });
     }
 
     /// 选中卡片并平移相机，使卡片中心落在视口中心；缩放保持不变。尺寸尚未测量则只选中、不移动。
@@ -217,14 +283,47 @@ impl Render for CanvasWorkspace {
                     //         window.blur(cx);
                     //     }),
                     // )
+                    .capture_any_mouse_down(cx.listener(
+                        |this, event: &MouseDownEvent, window, cx| {
+                            if event.button == MouseButton::Middle {
+                                window.blur(cx);
+                                let pan = this.camera.pan(window);
+                                this.camera.pan_to(pan);
+                                this.drag_start = Some((event.position, pan));
+                                cx.stop_propagation();
+                                cx.notify();
+                                return;
+                            }
+                            if event.button != MouseButton::Left {
+                                return;
+                            }
+                            if this.is_on_selected_resize_handle(event.position, window, cx) {
+                                return;
+                            }
+                            let Some(index) = this.hit_test_card(event.position, window, cx) else {
+                                return;
+                            };
+                            if this.selected_index != Some(index) {
+                                this.selected_index = Some(index);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                            this.start_card_drag(index, event.position, window);
+                        },
+                    ))
                     .on_mouse_down(
-                        MouseButton::Middle,
+                        MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            if this.dragging_card.is_some()
+                                || this.resizing.is_some()
+                                || this.hit_test_card(event.position, window, cx).is_some()
+                            {
+                                return;
+                            }
                             window.blur(cx);
-                            let pan = this.camera.pan(window);
-                            this.camera.pan_to(pan);
-                            this.drag_start = Some((event.position, pan));
-                            cx.notify();
+                            if this.selected_index.take().is_some() {
+                                cx.notify();
+                            }
                         }),
                     )
                     .on_mouse_up(
@@ -245,12 +344,14 @@ impl Render for CanvasWorkspace {
                         MouseButton::Left,
                         cx.listener(|this, _event: &MouseUpEvent, _, _| {
                             this.resizing = None;
+                            this.dragging_card = None;
                         }),
                     )
                     .on_mouse_up_out(
                         MouseButton::Left,
                         cx.listener(|this, _event: &MouseUpEvent, _, _| {
                             this.resizing = None;
+                            this.dragging_card = None;
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
@@ -277,6 +378,20 @@ impl Render for CanvasWorkspace {
                                 view.update(cx, |card, cx| card.resize(new_size, cx));
                             }
                             cx.notify();
+                            return;
+                        }
+                        if let Some(drag) = this.dragging_card {
+                            if event.pressed_button != Some(MouseButton::Left) {
+                                this.dragging_card = None;
+                                return;
+                            }
+                            let target = this.screen_to_world(event.position, window) - drag.grab_offset;
+                            if let Some(item) = this.items.get_mut(drag.index) {
+                                if item.world_pos != target {
+                                    item.world_pos = target;
+                                    cx.notify();
+                                }
+                            }
                             return;
                         }
                         if let Some((start_pos, start_pan)) = this.drag_start {
@@ -310,57 +425,30 @@ impl Render for CanvasWorkspace {
                         cx.notify();
                     }))
                     .child(
-                        CanvasFrame::new(zoom, pan).children(self.items.iter().enumerate().map(
-                            |(idx, item)| {
-                                let resolved = item.view.read(cx).resolved;
-                                let card = match resolved {
-                                    Some(size) => item
-                                        .view
-                                        .clone()
-                                        .cached(CardView::cached_style(size))
-                                        .into_any_element(),
-                                    None => item.view.clone().into_any_element(),
-                                };
-                                let is_selected = self.selected_index == Some(idx);
-                                // 外层包装节点在 Capture 阶段接管左/右键：
-                                // 未选中时只负责选中并截断事件，选中后放行给 CardView。
-                                // CardView 本身不感知选中态，缓存不受影响。中键仍留给画布平移。
-                                let child = div().flex().flex_col().child(card).when(
-                                    !is_selected,
-                                    |this| {
-                                        this.capture_any_mouse_down(cx.listener(
-                                            move |this, event: &MouseDownEvent, _, cx| {
-                                                if event.button == MouseButton::Middle {
-                                                    return;
-                                                }
-                                                cx.stop_propagation();
-                                                if event.button == MouseButton::Left
-                                                    && this.selected_index != Some(idx)
-                                                {
-                                                    this.selected_index = Some(idx);
-                                                    cx.notify();
-                                                }
-                                            },
-                                        ))
-                                    },
-                                );
-                                let view = item.view.clone();
-                                CanvasElement::new(item.world_pos, child)
-                                    .opacity(self.card_opacity)
-                                    .on_measured(
-                                        move |measured, cx| {
-                                        // 只收下第一次内容测量。之后空缓存节点的回声尺寸不再回写。
-                                        if view.read(cx).resolved.is_some() {
-                                            return false;
-                                        }
-                                        view.update(cx, |card, _cx| {
-                                            card.resolved = Some(measured);
-                                        });
-                                        true
-                                    },
-                                )
-                            },
-                        )),
+                        CanvasFrame::new(zoom, pan).children(self.items.iter().map(|item| {
+                            let resolved = item.view.read(cx).resolved;
+                            let card = match resolved {
+                                Some(size) => item
+                                    .view
+                                    .clone()
+                                    .cached(CardView::cached_style(size))
+                                    .into_any_element(),
+                                None => item.view.clone().into_any_element(),
+                            };
+                            let view = item.view.clone();
+                            CanvasElement::new(item.world_pos, card)
+                                .opacity(self.card_opacity)
+                                .on_measured(move |measured, cx| {
+                                    // 只收下第一次内容测量。之后空缓存节点的回声尺寸不再回写。
+                                    if view.read(cx).resolved.is_some() {
+                                        return false;
+                                    }
+                                    view.update(cx, |card, _cx| {
+                                        card.resolved = Some(measured);
+                                    });
+                                    true
+                                })
+                        })),
                     )
                     .children(self.selected_index.and_then(|idx| {
                         let item = self.items.get(idx)?;
