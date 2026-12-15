@@ -11,7 +11,7 @@ const GRID_COLS: usize = 10;
 const GRID_ROWS: usize = 10;
 const GRID_STEP_X: f32 = CARD_WIDTH + 10.;
 /// 初始行距。卡片高度由布局决定，不写进卡片样式。
-const GRID_STEP_Y: f32 = 590.;
+const GRID_STEP_Y: f32 = 720.;
 
 /// 桌面端由二进制 `main` 调用。wasm 由模块加载时的 `start` 调用。
 pub fn run() {
@@ -36,7 +36,7 @@ pub fn run() {
                     );
                     items.push(CanvasItem {
                         world_pos,
-                        view: cx.new(|_| CardView::new()),
+                        view: cx.new(CardView::new),
                     });
                 }
             }

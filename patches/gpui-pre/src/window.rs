@@ -1124,6 +1124,7 @@ pub(crate) struct PrepaintStateIndex {
 #[derive(Clone, Default)]
 pub(crate) struct PaintIndex {
     pub(crate) primitives: SceneCheckpoint,
+    opacity_ops: usize,
     #[cfg(any(test, feature = "test-support"))]
     debug_bounds_index: usize,
     mouse_listeners_index: usize,
@@ -3596,8 +3597,11 @@ impl Window {
     ) -> R {
         self.invalidator.debug_assert_paint();
         let cp = self.next_frame.scene.checkpoint();
+        let log_cp = self.next_frame.scene.replay_checkpoint();
         let ret = f(self);
-        self.next_frame.scene.apply_opacity_since(cp, opacity);
+        self.next_frame
+            .scene
+            .apply_opacity_since_logged(cp, log_cp, opacity);
         ret
     }
 
@@ -4528,6 +4532,7 @@ impl Window {
     pub(crate) fn paint_index(&self) -> PaintIndex {
         PaintIndex {
             primitives: self.next_frame.scene.replay_checkpoint(),
+            opacity_ops: self.next_frame.scene.replay_opacity_len(),
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds_index: self.next_frame.debug_bounds_records.len(),
             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
@@ -4602,6 +4607,7 @@ impl Window {
         let updated_meta = self.next_frame.scene.replay_cached(
             &self.rendered_frame.scene,
             range.start.primitives..range.end.primitives,
+            range.start.opacity_ops..range.end.opacity_ops,
             meta,
         );
         let t_scene = t_scene_start.elapsed();

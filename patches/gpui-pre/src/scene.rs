@@ -44,6 +44,15 @@ pub(crate) struct SceneReplayMeta {
     pub(crate) span: u32,
 }
 
+/// Recorded `with_opacity_paint` range inside `primitive_log`, replayed onto render lists
+/// when an outer cached view hits cache while keeping `primitive_log` colors unmultiplied.
+#[derive(Clone, Copy, Debug)]
+struct OpacityLogEntry {
+    start: SceneCheckpoint,
+    end: SceneCheckpoint,
+    opacity: f32,
+}
+
 /// Insertion-ordered primitives as they were recorded, before `scale_since` or `finish`.
 #[derive(Default)]
 struct PrimitiveReplay {
@@ -115,6 +124,7 @@ pub struct Scene {
     pub polychrome_sprites: Vec<PolychromeSprite>,
     pub surfaces: Vec<PaintSurface>,
     primitive_log: PrimitiveReplay,
+    opacity_log: Vec<OpacityLogEntry>,
 }
 
 #[expect(missing_docs)]
@@ -132,6 +142,7 @@ impl Scene {
         self.polychrome_sprites.clear();
         self.surfaces.clear();
         self.primitive_log.clear();
+        self.opacity_log.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -232,6 +243,11 @@ impl Scene {
         }
     }
 
+    /// Length of [`Self::opacity_log`] for nested `with_opacity_paint` replay.
+    pub(crate) fn replay_opacity_len(&self) -> usize {
+        self.opacity_log.len()
+    }
+
     /// Pre-scale primitive counts. Safe to store across `scale_since` and `finish`.
     pub(crate) fn replay_checkpoint(&self) -> SceneCheckpoint {
         let log = &self.primitive_log;
@@ -314,11 +330,15 @@ impl Scene {
         &mut self,
         prev_scene: &Scene,
         primitives: Range<SceneCheckpoint>,
+        opacity_ops: Range<usize>,
         meta: SceneReplayMeta,
     ) -> SceneReplayMeta {
         if meta.span == 0 {
             return meta;
         }
+
+        let render_base = self.checkpoint();
+        let log_base = self.replay_checkpoint();
 
         let base_order = match self.layer_stack.last().copied() {
             Some(layer_order) if meta.span == 1 => layer_order,
@@ -401,6 +421,19 @@ impl Scene {
             |p, d| p.order = shift_order(p.order, d),
         );
 
+        for entry in &prev_scene.opacity_log[opacity_ops] {
+            let rel_start = entry.start.sub(start);
+            let rel_end = entry.end.sub(start);
+            let mapped_render_start = render_base.add(rel_start);
+            let mapped_render_end = render_base.add(rel_end);
+            self.apply_opacity_range(mapped_render_start, mapped_render_end, entry.opacity);
+            self.opacity_log.push(OpacityLogEntry {
+                start: log_base.add(rel_start),
+                end: log_base.add(rel_end),
+                opacity: entry.opacity,
+            });
+        }
+
         SceneReplayMeta {
             min_order: base_order,
             ..meta
@@ -450,7 +483,7 @@ impl Scene {
     }
 }
 
-/// Records primitive vector lengths before painting a subtree, for post-paint scaling.
+    /// Records primitive vector lengths before painting a subtree, for post-paint scaling.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SceneCheckpoint {
     pub shadows: usize,
@@ -461,6 +494,36 @@ pub struct SceneCheckpoint {
     pub subpixel_sprites: usize,
     pub polychrome_sprites: usize,
     pub surfaces: usize,
+}
+
+impl SceneCheckpoint {
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        Self {
+            shadows: self.shadows + rhs.shadows,
+            quads: self.quads + rhs.quads,
+            paths: self.paths + rhs.paths,
+            underlines: self.underlines + rhs.underlines,
+            monochrome_sprites: self.monochrome_sprites + rhs.monochrome_sprites,
+            subpixel_sprites: self.subpixel_sprites + rhs.subpixel_sprites,
+            polychrome_sprites: self.polychrome_sprites + rhs.polychrome_sprites,
+            surfaces: self.surfaces + rhs.surfaces,
+        }
+    }
+
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        Self {
+            shadows: self.shadows - rhs.shadows,
+            quads: self.quads - rhs.quads,
+            paths: self.paths - rhs.paths,
+            underlines: self.underlines - rhs.underlines,
+            monochrome_sprites: self.monochrome_sprites - rhs.monochrome_sprites,
+            subpixel_sprites: self.subpixel_sprites - rhs.subpixel_sprites,
+            polychrome_sprites: self.polychrome_sprites - rhs.polychrome_sprites,
+            surfaces: self.surfaces - rhs.surfaces,
+        }
+    }
 }
 
 #[inline]
@@ -567,44 +630,56 @@ impl Scene {
 
     /// Multiplies opacity into all render-list primitives appended after `cp`, without
     /// modifying `primitive_log` so cached views can be replayed with their original colors.
-    /// When `opacity <= 0.0`, the render-list slices after `cp` are truncated while keeping
-    /// `primitive_log` intact.
     pub fn apply_opacity_since(&mut self, cp: SceneCheckpoint, opacity: f32) {
+        let end = self.checkpoint();
+        self.apply_opacity_range(cp, end, opacity);
+    }
+
+    pub(crate) fn apply_opacity_since_logged(
+        &mut self,
+        cp: SceneCheckpoint,
+        log_cp: SceneCheckpoint,
+        opacity: f32,
+    ) {
         let factor = opacity.clamp(0.0, 1.0);
         if (factor - 1.0).abs() <= f32::EPSILON {
             return;
         }
-        if factor <= f32::EPSILON {
-            self.shadows.truncate(cp.shadows);
-            self.quads.truncate(cp.quads);
-            self.paths.truncate(cp.paths);
-            self.underlines.truncate(cp.underlines);
-            self.monochrome_sprites.truncate(cp.monochrome_sprites);
-            self.subpixel_sprites.truncate(cp.subpixel_sprites);
-            self.polychrome_sprites.truncate(cp.polychrome_sprites);
-            self.surfaces.truncate(cp.surfaces);
+        let end = self.checkpoint();
+        let log_end = self.replay_checkpoint();
+        self.apply_opacity_range(cp, end, factor);
+        self.opacity_log.push(OpacityLogEntry {
+            start: log_cp,
+            end: log_end,
+            opacity: factor,
+        });
+    }
+
+    fn apply_opacity_range(&mut self, start: SceneCheckpoint, end: SceneCheckpoint, opacity: f32) {
+        let factor = opacity.clamp(0.0, 1.0);
+        if (factor - 1.0).abs() <= f32::EPSILON {
             return;
         }
-        for q in &mut self.quads[cp.quads..] {
+        for q in &mut self.quads[start.quads..end.quads] {
             q.background = q.background.opacity(factor);
             q.border_color = q.border_color.opacity(factor);
         }
-        for s in &mut self.shadows[cp.shadows..] {
+        for s in &mut self.shadows[start.shadows..end.shadows] {
             s.color = s.color.opacity(factor);
         }
-        for path in &mut self.paths[cp.paths..] {
+        for path in &mut self.paths[start.paths..end.paths] {
             path.color = path.color.opacity(factor);
         }
-        for u in &mut self.underlines[cp.underlines..] {
+        for u in &mut self.underlines[start.underlines..end.underlines] {
             u.color = u.color.opacity(factor);
         }
-        for m in &mut self.monochrome_sprites[cp.monochrome_sprites..] {
+        for m in &mut self.monochrome_sprites[start.monochrome_sprites..end.monochrome_sprites] {
             m.color = m.color.opacity(factor);
         }
-        for m in &mut self.subpixel_sprites[cp.subpixel_sprites..] {
+        for m in &mut self.subpixel_sprites[start.subpixel_sprites..end.subpixel_sprites] {
             m.color = m.color.opacity(factor);
         }
-        for p in &mut self.polychrome_sprites[cp.polychrome_sprites..] {
+        for p in &mut self.polychrome_sprites[start.polychrome_sprites..end.polychrome_sprites] {
             p.opacity *= factor;
         }
     }

@@ -112,13 +112,22 @@ pub fn build_opacity_slider(initial_opacity: f32, cx: &mut App) -> Entity<Slider
     })
 }
 
+/// HUD 中的透明度滑块与当前值。
+pub struct HudOpacityControls<'a> {
+    pub card_opacity: f32,
+    pub card_slider: &'a Entity<SliderState>,
+    pub bg_opacity: f32,
+    pub bg_slider: &'a Entity<SliderState>,
+    pub swatch_opacity: f32,
+    pub swatch_slider: &'a Entity<SliderState>,
+}
+
 /// 仅文本显示的相机 HUD，不拦截任何输入事件之外的开销。
 pub fn camera_hud(
     window: &Window,
     camera: &Camera,
-    card_opacity: f32,
+    opacity: HudOpacityControls<'_>,
     zoom_slider: &Entity<SliderState>,
-    opacity_slider: &Entity<SliderState>,
     zoom_select: &Entity<ZoomSelectState>,
     card_select: &Entity<CardSelectState>,
 ) -> impl IntoElement {
@@ -130,9 +139,21 @@ pub fn camera_hud(
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
-            .child(div().w(px(40.)).text_color(hud_muted).child(label))
-            .child(div().text_color(hud_fg).child(value))
+            .gap_3()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_color(hud_muted)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_color(hud_fg)
+                    .child(value),
+            )
     };
     div()
         .absolute()
@@ -141,24 +162,28 @@ pub fn camera_hud(
         .occlude()
         .flex()
         .flex_col()
-        .w(px(168.))
-        .gap_1()
-        .px_2()
-        .py_1p5()
-        .rounded(px(4.))
+        .w(px(210.))
+        .gap_1p5()
+        .px_2p5()
+        .py_2()
+        .rounded(px(6.))
         .bg(hsla(0., 0., 0.04, 0.92))
         .font_family(if cfg!(target_family = "wasm") {
             "Noto Sans"
         } else {
             "Consolas"
         })
-        .text_size(px(10.))
+        .text_size(px(11.))
         .child(row("X", format!("{:.1}", pan.x.as_f32())))
         .child(row("Y", format!("{:.1}", pan.y.as_f32())))
         .child(row("ZOOM", format!("{:.3}", camera.zoom())))
         .child(Slider::new(zoom_slider))
-        .child(row("OPACITY", format!("{:.2}", card_opacity)))
-        .child(Slider::new(opacity_slider))
+        .child(row("OPACITY", format!("{:.2}", opacity.card_opacity)))
+        .child(Slider::new(opacity.card_slider))
+        .child(row("BG OPACITY", format!("{:.2}", opacity.bg_opacity)))
+        .child(Slider::new(opacity.bg_slider))
+        .child(row("SWATCH OPACITY", format!("{:.2}", opacity.swatch_opacity)))
+        .child(Slider::new(opacity.swatch_slider))
         .child(
             Select::new(zoom_select)
                 .id("zoom-select")

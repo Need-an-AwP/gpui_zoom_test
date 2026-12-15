@@ -1,8 +1,8 @@
 use crate::canvas::{Camera, CanvasElement, CanvasFrame, ResizeAxis, SelectionOverlay};
-use crate::card::{CanvasItem, CardView, MIN_CARD_SIZE};
+use crate::card::{CanvasItem, MIN_CARD_SIZE, render_card_shell};
 use crate::hud::{
-    CardOption, CardSelectState, ZoomOption, ZoomSelectState, build_card_select,
-    build_opacity_slider, build_zoom_select, build_zoom_slider, camera_hud,
+    CardOption, CardSelectState, HudOpacityControls, ZoomOption, ZoomSelectState,
+    build_card_select, build_opacity_slider, build_zoom_select, build_zoom_slider, camera_hud,
 };
 use gpui_fps::fps_monitor;
 use gpui_kit::component::searchable_list::SearchableVec;
@@ -38,12 +38,18 @@ pub struct CanvasWorkspace {
     card_select: Entity<CardSelectState>,
     /// 相机 HUD 里的缩放滑块。双向数据流：滑块 <-> 相机。
     zoom_slider: Entity<SliderState>,
-    /// 相机 HUD 里的卡片透明度滑块，通过 `CanvasElement::opacity` 控制示例卡片透明度。
+    /// 相机 HUD 里的卡片透明度滑块，通过 `CanvasElement::opacity` 控制示例卡片整体透明度。
     opacity_slider: Entity<SliderState>,
     card_opacity: f32,
+    /// 相机 HUD 里的卡片背景透明度滑块，通过外壳 `OpacityPaint` 控制所有卡片背景透明度。
+    bg_opacity_slider: Entity<SliderState>,
+    bg_opacity: f32,
+    /// 相机 HUD 里的卡片色块透明度滑块，通过外壳 `OpacityPaint` 控制所有卡片内部色块透明度。
+    swatch_opacity_slider: Entity<SliderState>,
+    swatch_opacity: f32,
     /// 相机 HUD 里的缩放预设选择器。单向触发：选中 -> 曲线缩放动画。
     zoom_select: Entity<ZoomSelectState>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 6],
     drag_start: Option<(Point<Pixels>, Point<Pixels>)>,
     items: Vec<CanvasItem>,
     selected_index: Option<usize>,
@@ -61,6 +67,8 @@ impl CanvasWorkspace {
         let card_select = build_card_select(items.len(), grid_cols, window, cx);
         let zoom_slider = build_zoom_slider(1.0, cx);
         let opacity_slider = build_opacity_slider(1.0, cx);
+        let bg_opacity_slider = build_opacity_slider(0.5, cx);
+        let swatch_opacity_slider = build_opacity_slider(1.0, cx);
         let zoom_select = build_zoom_select(window, cx);
         let card_sub = cx.subscribe(
             &card_select,
@@ -88,6 +96,22 @@ impl CanvasWorkspace {
                 this.card_opacity = value.end().clamp(0.0, 1.0);
                 cx.notify();
             });
+        let bg_opacity_slider_sub =
+            cx.subscribe(&bg_opacity_slider, |this, _, event: &SliderEvent, cx| {
+                let SliderEvent::Change(value) = event else {
+                    return;
+                };
+                this.bg_opacity = value.end().clamp(0.0, 1.0);
+                cx.notify();
+            });
+        let swatch_opacity_slider_sub =
+            cx.subscribe(&swatch_opacity_slider, |this, _, event: &SliderEvent, cx| {
+                let SliderEvent::Change(value) = event else {
+                    return;
+                };
+                this.swatch_opacity = value.end().clamp(0.0, 1.0);
+                cx.notify();
+            });
         let zoom_select_sub = cx.subscribe(
             &zoom_select,
             |this, _, event: &SelectEvent<SearchableVec<ZoomOption>>, cx| {
@@ -104,11 +128,17 @@ impl CanvasWorkspace {
             zoom_slider,
             opacity_slider,
             card_opacity: 1.0,
+            bg_opacity_slider,
+            bg_opacity: 0.5,
+            swatch_opacity_slider,
+            swatch_opacity: 1.0,
             zoom_select,
             _subscriptions: [
                 card_sub,
                 zoom_slider_sub,
                 opacity_slider_sub,
+                bg_opacity_slider_sub,
+                swatch_opacity_slider_sub,
                 zoom_select_sub,
             ],
             camera: Camera::new(1.0, Point::default()),
@@ -308,16 +338,16 @@ impl Render for CanvasWorkspace {
                                 cx.stop_propagation();
                                 cx.notify();
                             }
-                            this.start_card_drag(index, event.position, window);
                         },
                     ))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            if this.dragging_card.is_some()
-                                || this.resizing.is_some()
-                                || this.hit_test_card(event.position, window, cx).is_some()
-                            {
+                            if this.dragging_card.is_some() || this.resizing.is_some() {
+                                return;
+                            }
+                            if let Some(index) = this.hit_test_card(event.position, window, cx) {
+                                this.start_card_drag(index, event.position, window);
                                 return;
                             }
                             window.blur(cx);
@@ -426,15 +456,16 @@ impl Render for CanvasWorkspace {
                     }))
                     .child(
                         CanvasFrame::new(zoom, pan).children(self.items.iter().map(|item| {
-                            let resolved = item.view.read(cx).resolved;
-                            let card = match resolved {
-                                Some(size) => item
-                                    .view
-                                    .clone()
-                                    .cached(CardView::cached_style(size))
-                                    .into_any_element(),
-                                None => item.view.clone().into_any_element(),
-                            };
+                            let workspace = cx.entity();
+                            let card = render_card_shell(
+                                item.view.clone(),
+                                self.bg_opacity,
+                                self.swatch_opacity,
+                                move |cx| {
+                                    workspace.update(cx, |_, cx| cx.notify());
+                                },
+                                cx,
+                            );
                             let view = item.view.clone();
                             CanvasElement::new(item.world_pos, card)
                                 .opacity(self.card_opacity)
@@ -478,9 +509,15 @@ impl Render for CanvasWorkspace {
             .child(camera_hud(
                 window,
                 &self.camera,
-                self.card_opacity,
+                HudOpacityControls {
+                    card_opacity: self.card_opacity,
+                    card_slider: &self.opacity_slider,
+                    bg_opacity: self.bg_opacity,
+                    bg_slider: &self.bg_opacity_slider,
+                    swatch_opacity: self.swatch_opacity,
+                    swatch_slider: &self.swatch_opacity_slider,
+                },
                 &self.zoom_slider,
-                &self.opacity_slider,
                 &self.zoom_select,
                 &self.card_select,
             ))

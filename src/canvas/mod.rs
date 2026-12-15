@@ -3,11 +3,13 @@
 mod camera;
 mod element;
 mod frame;
+mod opacity;
 mod overlay;
 
 pub use camera::Camera;
 pub use element::CanvasElement;
 pub use frame::CanvasFrame;
+pub use opacity::OpacityPaint;
 pub use overlay::{ResizeAxis, SelectionOverlay};
 
 /// 默认最小缩放（与 demo 一致，接入时可覆盖）。
