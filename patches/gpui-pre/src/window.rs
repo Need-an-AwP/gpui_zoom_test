@@ -18,7 +18,8 @@ use crate::{
     PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
     PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams,
     RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
-    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, SceneCheckpoint, Shadow,
+    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, SceneCheckpoint,
+    SceneReplayMeta, Shadow,
     SharedString, Size,
     StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
     SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
@@ -1079,6 +1080,7 @@ pub(crate) struct DeferredDraw {
     absolute_offset: Point<Pixels>,
     prepaint_range: Range<PrepaintStateIndex>,
     paint_range: Range<PaintIndex>,
+    paint_meta: SceneReplayMeta,
 }
 
 pub(crate) struct Frame {
@@ -1121,8 +1123,7 @@ pub(crate) struct PrepaintStateIndex {
 
 #[derive(Clone, Default)]
 pub(crate) struct PaintIndex {
-    primitives: SceneCheckpoint,
-    layers: usize,
+    pub(crate) primitives: SceneCheckpoint,
     #[cfg(any(test, feature = "test-support"))]
     debug_bounds_index: usize,
     mouse_listeners_index: usize,
@@ -3560,6 +3561,7 @@ impl Window {
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
         self.invalidator.debug_assert_paint();
+        let screen_clip = self.snapped_content_mask().bounds;
         let cp = self.next_frame.scene.checkpoint();
         let t0 = Instant::now();
         let ret = self.with_canvas_transform(pivot, scale, pan, f);
@@ -3568,6 +3570,7 @@ impl Window {
         let scaled_pan = pan.scale(self.scale_factor());
         let t1 = Instant::now();
         self.next_frame.scene.scale_since(cp, scaled_pivot, scale, scaled_pan);
+        self.next_frame.scene.seal_bounds(screen_clip);
         let t_scale = t1.elapsed();
         println!(
             "[PERF] with_scaled_paint: inner(replay)={:?}, scale_since={:?}, quads={}, mono={}, subpx={}",
@@ -4429,12 +4432,19 @@ impl Window {
                             element.paint(window, cx);
                         });
                     })
-                })
+                });
+                let paint_end = self.paint_index();
+                deferred_draw.paint_meta = self
+                    .next_frame
+                    .scene
+                    .replay_meta_for(paint_start.primitives..paint_end.primitives);
+                deferred_draw.paint_range = paint_start..paint_end;
             } else {
-                self.reuse_paint(deferred_draw.paint_range.clone());
+                deferred_draw.paint_meta =
+                    self.reuse_paint(deferred_draw.paint_range.clone(), deferred_draw.paint_meta);
+                let paint_end = self.paint_index();
+                deferred_draw.paint_range = paint_start..paint_end;
             }
-            let paint_end = self.paint_index();
-            deferred_draw.paint_range = paint_start..paint_end;
         }
         self.next_frame.deferred_draws = deferred_draws;
         self.element_id_stack.clear();
@@ -4510,6 +4520,7 @@ impl Window {
                     absolute_offset: deferred_draw.absolute_offset,
                     prepaint_range: deferred_draw.prepaint_range.clone(),
                     paint_range: deferred_draw.paint_range.clone(),
+                    paint_meta: deferred_draw.paint_meta,
                 }),
         );
     }
@@ -4517,7 +4528,6 @@ impl Window {
     pub(crate) fn paint_index(&self) -> PaintIndex {
         PaintIndex {
             primitives: self.next_frame.scene.replay_checkpoint(),
-            layers: self.next_frame.scene.replay_layer_len(),
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds_index: self.next_frame.debug_bounds_records.len(),
             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
@@ -4529,7 +4539,11 @@ impl Window {
         }
     }
 
-    pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
+    pub(crate) fn reuse_paint(
+        &mut self,
+        range: Range<PaintIndex>,
+        meta: SceneReplayMeta,
+    ) -> SceneReplayMeta {
         let t0 = Instant::now();
         // Cached elements still exist in the frame even when their paint methods don't run.
         #[cfg(any(test, feature = "test-support"))]
@@ -4585,10 +4599,10 @@ impl Window {
         let t_text = t_text_start.elapsed();
 
         let t_scene_start = Instant::now();
-        self.next_frame.scene.replay_cached(
+        let updated_meta = self.next_frame.scene.replay_cached(
             &self.rendered_frame.scene,
             range.start.primitives..range.end.primitives,
-            range.start.layers..range.end.layers,
+            meta,
         );
         let t_scene = t_scene_start.elapsed();
 
@@ -4600,6 +4614,7 @@ impl Window {
         //     t_text,
         //     t_scene
         // );
+        updated_meta
     }
 
     /// Push a text style onto the stack, and call a function with that style active.
@@ -5020,6 +5035,7 @@ impl Window {
             absolute_offset,
             prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
             paint_range: PaintIndex::default()..PaintIndex::default(),
+            paint_meta: SceneReplayMeta::default(),
         });
     }
 

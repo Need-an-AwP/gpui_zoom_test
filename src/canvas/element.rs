@@ -120,10 +120,8 @@ impl Element for CanvasElement {
         let mask = ContentMask { bounds: world_bounds };
 
         window.with_unclipped_content_mask(mask, |window| {
-            window.paint_layer(world_bounds, |window| {
-                window.with_opacity_paint(self.opacity, |window| {
-                    self.child.paint(window, cx);
-                });
+            window.with_opacity_paint(self.opacity, |window| {
+                self.child.paint(window, cx);
             });
         });
     }

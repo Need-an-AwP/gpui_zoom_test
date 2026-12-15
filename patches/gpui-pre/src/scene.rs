@@ -2,7 +2,6 @@
 #![cfg_attr(windows, allow(dead_code))]
 
 use schemars::JsonSchema;
-use scheduler::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -37,12 +36,12 @@ impl From<bool> for PaddedBool32 {
     }
 }
 
-/// Layer markers only. Primitive payloads live in [`PrimitiveReplay`], so cache
-/// replay can rebuild draw order without walking every glyph.
-#[derive(Clone, Copy, Debug)]
-enum LayerLogOp {
-    Start(Bounds<ScaledPixels>),
-    End,
+/// Spatial bounds and draw-order span recorded for a cached paint range.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SceneReplayMeta {
+    pub(crate) bounds: Bounds<ScaledPixels>,
+    pub(crate) min_order: DrawOrder,
+    pub(crate) span: u32,
 }
 
 /// Insertion-ordered primitives as they were recorded, before `scale_since` or `finish`.
@@ -71,12 +70,34 @@ impl PrimitiveReplay {
     }
 }
 
-fn extend_log_and_render<T: Clone>(render: &mut Vec<T>, log: &mut Vec<T>, src: &[T]) {
+#[inline]
+fn shift_order(order: DrawOrder, delta: i64) -> DrawOrder {
+    debug_assert!((order as i64) + delta >= 0);
+    ((order as i64) + delta) as DrawOrder
+}
+
+fn extend_log_and_render<T: Clone>(
+    render: &mut Vec<T>,
+    log: &mut Vec<T>,
+    src: &[T],
+    delta: i64,
+    mut apply_delta: impl FnMut(&mut T, i64),
+) {
     if src.is_empty() {
         return;
     }
+    let render_start = render.len();
+    let log_start = log.len();
     render.extend_from_slice(src);
     log.extend_from_slice(src);
+    if delta != 0 {
+        for item in &mut render[render_start..] {
+            apply_delta(item, delta);
+        }
+        for item in &mut log[log_start..] {
+            apply_delta(item, delta);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -94,7 +115,6 @@ pub struct Scene {
     pub polychrome_sprites: Vec<PolychromeSprite>,
     pub surfaces: Vec<PaintSurface>,
     primitive_log: PrimitiveReplay,
-    layer_log: Vec<LayerLogOp>,
 }
 
 #[expect(missing_docs)]
@@ -112,7 +132,6 @@ impl Scene {
         self.polychrome_sprites.clear();
         self.surfaces.clear();
         self.primitive_log.clear();
-        self.layer_log.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -124,13 +143,21 @@ impl Scene {
         self.layer_stack.push(order);
         self.paint_operations
             .push(PaintOperation::StartLayer(bounds));
-        self.layer_log.push(LayerLogOp::Start(bounds));
     }
 
     pub fn pop_layer(&mut self) {
         self.layer_stack.pop();
         self.paint_operations.push(PaintOperation::EndLayer);
-        self.layer_log.push(LayerLogOp::End);
+    }
+
+    /// Seals `bounds` in `primitive_bounds` at the highest order emitted so far so
+    /// subsequent screen-space primitives sort above a transformed subtree.
+    pub fn seal_bounds(&mut self, bounds: Bounds<ScaledPixels>) {
+        if bounds.is_empty() {
+            return;
+        }
+        let max_order = self.primitive_bounds.max_order();
+        self.primitive_bounds.insert_barrier(bounds, max_order);
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
@@ -205,11 +232,6 @@ impl Scene {
         }
     }
 
-    /// Length of [`Self::layer_log`]. Cache ranges index this, not the render lists.
-    pub(crate) fn replay_layer_len(&self) -> usize {
-        self.layer_log.len()
-    }
-
     /// Pre-scale primitive counts. Safe to store across `scale_since` and `finish`.
     pub(crate) fn replay_checkpoint(&self) -> SceneCheckpoint {
         let log = &self.primitive_log;
@@ -225,93 +247,164 @@ impl Scene {
         }
     }
 
+    /// Computes spatial bounds and draw-order span for a freshly painted `primitive_log` range.
+    pub(crate) fn replay_meta_for(&self, primitives: Range<SceneCheckpoint>) -> SceneReplayMeta {
+        let start = primitives.start;
+        let end = primitives.end;
+        let log = &self.primitive_log;
+
+        let mut min_order = DrawOrder::MAX;
+        let mut max_order: DrawOrder = 0;
+        let mut union_bounds: Option<Bounds<ScaledPixels>> = None;
+
+        let mut record = |order: DrawOrder, bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>| {
+            min_order = min_order.min(order);
+            max_order = max_order.max(order);
+            let clipped = bounds.intersect(&mask);
+            if !clipped.is_empty() {
+                union_bounds = Some(match union_bounds {
+                    Some(existing) => existing.union(&clipped),
+                    None => clipped,
+                });
+            }
+        };
+
+        for p in &log.shadows[start.shadows..end.shadows] {
+            record(p.order, p.bounds, p.content_mask.bounds);
+        }
+        for p in &log.quads[start.quads..end.quads] {
+            record(p.order, p.bounds, p.content_mask.bounds);
+        }
+        for p in &log.paths[start.paths..end.paths] {
+            record(p.order, p.bounds, p.content_mask.bounds);
+        }
+        for p in &log.underlines[start.underlines..end.underlines] {
+            record(p.order, p.bounds, p.content_mask.bounds);
+        }
+        for p in &log.monochrome_sprites[start.monochrome_sprites..end.monochrome_sprites] {
+            record(p.order, p.bounds, p.content_mask.bounds);
+        }
+        for p in &log.subpixel_sprites[start.subpixel_sprites..end.subpixel_sprites] {
+            record(p.order, p.bounds, p.content_mask.bounds);
+        }
+        for p in &log.polychrome_sprites[start.polychrome_sprites..end.polychrome_sprites] {
+            record(p.order, p.bounds, p.content_mask.bounds);
+        }
+        for p in &log.surfaces[start.surfaces..end.surfaces] {
+            record(p.order, p.bounds, p.content_mask.bounds);
+        }
+
+        if min_order == DrawOrder::MAX {
+            return SceneReplayMeta::default();
+        }
+
+        SceneReplayMeta {
+            bounds: union_bounds.unwrap_or_default(),
+            min_order,
+            span: max_order - min_order + 1,
+        }
+    }
+
     /// Rebuild a cached subtree from the previous frame's replay log.
     ///
-    /// Layer markers are replayed so later geometry still overlaps the same draw
-    /// orders. Primitive payloads are appended with `extend_from_slice` and keep
-    /// the orders assigned when they were first painted. `scale_since` then scales
-    /// only the render lists.
+    /// Reserves `[base_order, base_order + meta.span - 1]` with a single `BoundsTree`
+    /// insertion, copies primitives with `extend_from_slice`, and shifts `order` by
+    /// `base_order - meta.min_order` only when `delta != 0`.
     pub(crate) fn replay_cached(
         &mut self,
         prev_scene: &Scene,
         primitives: Range<SceneCheckpoint>,
-        layers: Range<usize>,
-    ) {
-        let t0 = Instant::now();
-        // Skip replaying layers through push_layer/pop_layer to avoid expensive R-Tree insertions.
-        // DrawOrder is already baked into each primitive in primitive_log, and the outer
-        // paint_layer already establishes the global canvas ordering. We only copy the log
-        // slice so future cached frames maintain the same layer checkpoint offsets.
-        self.layer_log
-            .extend_from_slice(&prev_scene.layer_log[layers]);
-        let t_layers = t0.elapsed();
+        meta: SceneReplayMeta,
+    ) -> SceneReplayMeta {
+        if meta.span == 0 {
+            return meta;
+        }
+
+        let base_order = match self.layer_stack.last().copied() {
+            Some(layer_order) if meta.span == 1 => layer_order,
+            _ => self.primitive_bounds.insert_with_span(meta.bounds, meta.span),
+        };
+        let delta = base_order as i64 - meta.min_order as i64;
 
         let start = primitives.start;
         let end = primitives.end;
         let src = &prev_scene.primitive_log;
-        let t1 = Instant::now();
+
         extend_log_and_render(
             &mut self.shadows,
             &mut self.primitive_log.shadows,
             &src.shadows[start.shadows..end.shadows],
+            delta,
+            |p, d| p.order = shift_order(p.order, d),
         );
-        let t_shadows = t1.elapsed();
-
-        let t2 = Instant::now();
         extend_log_and_render(
             &mut self.quads,
             &mut self.primitive_log.quads,
             &src.quads[start.quads..end.quads],
+            delta,
+            |p, d| p.order = shift_order(p.order, d),
         );
-        let t_quads = t2.elapsed();
 
-        let t3 = Instant::now();
-        extend_log_and_render(
-            &mut self.paths,
-            &mut self.primitive_log.paths,
-            &src.paths[start.paths..end.paths],
-        );
-        let t_paths = t3.elapsed();
+        let paths_src = &src.paths[start.paths..end.paths];
+        if !paths_src.is_empty() {
+            let render_start = self.paths.len();
+            let log_start = self.primitive_log.paths.len();
+            self.paths.extend_from_slice(paths_src);
+            self.primitive_log.paths.extend_from_slice(paths_src);
+            for (offset, p) in self.paths[render_start..].iter_mut().enumerate() {
+                p.id = PathId(render_start + offset);
+                if delta != 0 {
+                    p.order = shift_order(p.order, delta);
+                }
+            }
+            for (offset, p) in self.primitive_log.paths[log_start..].iter_mut().enumerate() {
+                p.id = PathId(render_start + offset);
+                if delta != 0 {
+                    p.order = shift_order(p.order, delta);
+                }
+            }
+        }
 
         extend_log_and_render(
             &mut self.underlines,
             &mut self.primitive_log.underlines,
             &src.underlines[start.underlines..end.underlines],
+            delta,
+            |p, d| p.order = shift_order(p.order, d),
         );
         extend_log_and_render(
             &mut self.monochrome_sprites,
             &mut self.primitive_log.monochrome_sprites,
             &src.monochrome_sprites[start.monochrome_sprites..end.monochrome_sprites],
+            delta,
+            |p, d| p.order = shift_order(p.order, d),
         );
-
-        let t4 = Instant::now();
         extend_log_and_render(
             &mut self.subpixel_sprites,
             &mut self.primitive_log.subpixel_sprites,
             &src.subpixel_sprites[start.subpixel_sprites..end.subpixel_sprites],
+            delta,
+            |p, d| p.order = shift_order(p.order, d),
         );
-        let t_subpx = t4.elapsed();
-
         extend_log_and_render(
             &mut self.polychrome_sprites,
             &mut self.primitive_log.polychrome_sprites,
             &src.polychrome_sprites[start.polychrome_sprites..end.polychrome_sprites],
+            delta,
+            |p, d| p.order = shift_order(p.order, d),
         );
         extend_log_and_render(
             &mut self.surfaces,
             &mut self.primitive_log.surfaces,
             &src.surfaces[start.surfaces..end.surfaces],
+            delta,
+            |p, d| p.order = shift_order(p.order, d),
         );
 
-        // println!(
-        //     "    [SCENE_REPLAY_CACHED] total={:?}, layers={:?}, shadows={:?}, quads={:?}, paths={:?}, subpx={:?}",
-        //     t0.elapsed(),
-        //     t_layers,
-        //     t_shadows,
-        //     t_quads,
-        //     t_paths,
-        //     t_subpx
-        // );
+        SceneReplayMeta {
+            min_order: base_order,
+            ..meta
+        }
     }
 
     pub fn finish(&mut self) {

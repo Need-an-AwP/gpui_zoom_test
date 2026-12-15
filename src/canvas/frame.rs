@@ -113,11 +113,12 @@ impl Element for CanvasFrame {
 
         window.with_scaled_paint(pivot, self.zoom, self.pan, |window| {
             window.with_unclipped_content_mask(ContentMask { bounds: canvas_bounds }, |window| {
-                window.paint_layer(canvas_bounds, |window| {
-                    for child in &mut self.children {
-                        child.paint(window, cx);
-                    }
-                });
+                // 仅在 BoundsTree 建立高于父级背景的基准层并立即出栈，避免 canvas_bounds 留在 layer_stack 上
+                // 导致未命中缓存的子节点图元落入同一 layer_order。
+                window.paint_layer(canvas_bounds, |_| {});
+                for child in &mut self.children {
+                    child.paint(window, cx);
+                }
             });
         });
     }

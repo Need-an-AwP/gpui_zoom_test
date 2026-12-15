@@ -118,21 +118,51 @@ where
     /// The ordering is one greater than the maximum ordering of any
     /// existing bounds that intersect with the new bounds.
     pub fn insert(&mut self, new_bounds: Bounds<U>) -> u32 {
-        // Find maximum ordering among intersecting bounds
+        self.insert_with_span(new_bounds, 1)
+    }
+
+    /// Inserts bounds with a reserved draw-order span `[base_order, base_order + span - 1]`.
+    ///
+    /// Returns `base_order = max_intersecting + 1`, and stores a single leaf with
+    /// `order = base_order + span - 1` so subsequent overlapping elements are placed above
+    /// the entire subtree.
+    pub fn insert_with_span(&mut self, new_bounds: Bounds<U>, span: u32) -> u32 {
+        debug_assert!(span >= 1);
         let max_intersecting = self.find_max_ordering(&new_bounds);
-        let ordering = max_intersecting + 1;
+        let base_order = max_intersecting + 1;
+        let top_order = base_order + span - 1;
 
-        // Insert the new leaf
-        let new_leaf_idx = self.insert_leaf(new_bounds, ordering);
+        let new_leaf_idx = self.insert_leaf(new_bounds, top_order);
 
-        // Update max_leaf tracking
         self.max_leaf = match self.max_leaf {
             None => Some(new_leaf_idx),
-            Some(old_idx) if self.nodes[old_idx].max_order < ordering => Some(new_leaf_idx),
+            Some(old_idx) if self.nodes[old_idx].max_order < top_order => Some(new_leaf_idx),
             some => some,
         };
 
-        ordering
+        base_order
+    }
+
+    /// Returns the highest ordering currently present in the tree, or `0` if empty.
+    pub fn max_order(&self) -> u32 {
+        self.max_leaf
+            .map_or(0, |idx| self.nodes[idx].max_order)
+    }
+
+    /// Inserts a single leaf with an explicit `order` without querying intersecting bounds.
+    ///
+    /// Used to seal a transformed region (such as a scaled canvas viewport) at the highest
+    /// order emitted inside it so later screen-space elements sort above it.
+    pub fn insert_barrier(&mut self, new_bounds: Bounds<U>, order: u32) {
+        if order == 0 {
+            return;
+        }
+        let new_leaf_idx = self.insert_leaf(new_bounds, order);
+        self.max_leaf = match self.max_leaf {
+            None => Some(new_leaf_idx),
+            Some(old_idx) if self.nodes[old_idx].max_order < order => Some(new_leaf_idx),
+            some => some,
+        };
     }
 
     /// Finds the maximum ordering among all bounds that intersect with the query.

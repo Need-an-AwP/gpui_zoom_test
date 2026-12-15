@@ -1,8 +1,8 @@
 use crate::{
     AnyElement, AnyEntity, AnyWeakEntity, App, AvailableSpace, Bounds, ContentMask, Context,
     Element, ElementId, Entity, EntityId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, PaintIndex, Pixels, PrepaintStateIndex, Render, RenderOnce, Size, Style,
-    StyleRefinement, TextStyle, WeakEntity,
+    LayoutId, PaintIndex, Pixels, PrepaintStateIndex, Render, RenderOnce, SceneReplayMeta, Size,
+    Style, StyleRefinement, TextStyle, WeakEntity,
 };
 use crate::{Empty, Window};
 use anyhow::Result;
@@ -323,6 +323,7 @@ impl<V: View> IntoElement for ViewElement<V> {
 struct ViewElementState {
     prepaint_range: Range<PrepaintStateIndex>,
     paint_range: Range<PaintIndex>,
+    paint_meta: SceneReplayMeta,
     cache_key: ViewElementCacheKey,
     accessed_entities: FxHashSet<EntityId>,
 }
@@ -589,6 +590,7 @@ fn prepaint_view(
                         accessed_entities,
                         prepaint_range: prepaint_start..prepaint_end,
                         paint_range: PaintIndex::default()..PaintIndex::default(),
+                        paint_meta: SceneReplayMeta::default(),
                         cache_key: ViewElementCacheKey {
                             bounds,
                             content_mask,
@@ -645,15 +647,23 @@ fn paint_view(
                         element.paint(window, cx);
                         window.refreshing = refreshing;
                         element_state.cache_key.opacity = opacity;
+                        let paint_end = window.paint_index();
+                        element_state.paint_meta = window
+                            .next_frame
+                            .scene
+                            .replay_meta_for(paint_start.primitives..paint_end.primitives);
+                        element_state.paint_range = paint_start..paint_end;
                     } else {
-                        window.reuse_paint(element_state.paint_range.clone());
+                        element_state.paint_meta = window.reuse_paint(
+                            element_state.paint_range.clone(),
+                            element_state.paint_meta,
+                        );
                         if element_state.cache_key.opacity.to_bits() != opacity.to_bits() {
                             window.request_animation_frame();
                         }
+                        let paint_end = window.paint_index();
+                        element_state.paint_range = paint_start..paint_end;
                     }
-
-                    let paint_end = window.paint_index();
-                    element_state.paint_range = paint_start..paint_end;
 
                     ((), element_state)
                 },
