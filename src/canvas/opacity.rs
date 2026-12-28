@@ -32,14 +32,6 @@ impl OpacityPaint {
     }
 }
 
-impl IntoElement for OpacityPaint {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for OpacityPaint {
     type RequestLayoutState = ();
     type PrepaintState = ();

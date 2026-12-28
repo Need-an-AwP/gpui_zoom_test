@@ -42,7 +42,7 @@ pub fn run() {
             }
             cx.new(|cx| CanvasWorkspace::new(items, GRID_COLS, window, cx))
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 

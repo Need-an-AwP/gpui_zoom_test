@@ -7,17 +7,17 @@ edition = "2024"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-gpui-kit = "0.9.0"
-gpui-fps = { git = "https://github.com/longbridge/gpui-kit" }
+gpui-kit = "1.1.0"
+gpui-fps = "1.1.0"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = "0.2.130"
 web-time = "1.1"
 
 [patch.crates-io]
-gpui-pre = { path = "patches/gpui-pre" }
+gpui = { path = "patches/gpui" }
 gpui-base = { path = "patches/gpui-base" }
-gpui-pre-wgpu = { path = "patches/gpui-pre-wgpu" }
+gpui_renderer_wgpu = { path = "patches/gpui_renderer_wgpu" }
 
 [profile.dev]
 opt-level = 2

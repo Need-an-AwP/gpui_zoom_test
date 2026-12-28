@@ -31,14 +31,6 @@ impl CanvasFrame {
     }
 }
 
-impl IntoElement for CanvasFrame {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for CanvasFrame {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -113,9 +105,9 @@ impl Element for CanvasFrame {
 
         window.with_scaled_paint(pivot, self.zoom, self.pan, |window| {
             window.with_unclipped_content_mask(ContentMask { bounds: canvas_bounds }, |window| {
-                // 仅在 BoundsTree 建立高于父级背景的基准层并立即出栈，避免 canvas_bounds 留在 layer_stack 上
-                // 导致未命中缓存的子节点图元落入同一 layer_order。
-                window.paint_layer(canvas_bounds, |_| {});
+                // 在 BoundsTree 中对世界坐标区域建立高于父级背景的 DrawOrder 基准屏障，
+                // 避免远端世界坐标子元素因未与屏幕背景相交而拿到更低的 order，同时不占用 layer_stack。
+                window.seal_paint_bounds(canvas_bounds);
                 for child in &mut self.children {
                     child.paint(window, cx);
                 }

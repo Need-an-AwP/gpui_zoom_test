@@ -1,5 +1,2 @@
-/target
+target
 node_modules
-
-/patches/gpui-pre/target
-/patches/gpui-base/target
