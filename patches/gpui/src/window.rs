@@ -6567,6 +6567,46 @@ impl Window {
         bounds
     }
 
+    /// Downstream extension (for `span-core` / headless & offscreen card sizing):
+    /// runs a synchronous, pure-layout measurement pass outside of `Window::draw()`
+    /// using an isolated [`TaffyLayoutEngine`] and a fixed `scale_factor`.
+    ///
+    /// Why this exists:
+    /// - Downstream consumers (both headless workers and browser mutation paths) need to
+    ///   measure Markdown / Taffy elements synchronously during state mutations without
+    ///   entering a full `draw()` / `prepaint` / `paint` frame cycle.
+    /// - Temporarily mutating `self.scale_factor` on the window's active `TaffyLayoutEngine`
+    ///   would trigger `clear_if_scale_factor_changed` and wipe the window's layout cache.
+    ///   Swapping in a fresh `TaffyLayoutEngine` keeps the host window's layout cache,
+    ///   `next_frame`, and `Scene` completely untouched.
+    /// - The element arena scope is entered and cleared on exit, so callers must not return
+    ///   arena-allocated elements (`AnyElement`) from `f`—only plain values such as
+    ///   `Size<Pixels>`.
+    pub fn measure_layout_at_scale<R>(
+        &mut self,
+        scale_factor: f32,
+        cx: &mut App,
+        f: impl FnOnce(&mut Self, &mut App) -> R,
+    ) -> R {
+        debug_assert!(
+            self.invalidator.not_drawing(),
+            "measure_layout_at_scale must be called outside Window::draw()"
+        );
+        let arena_scope = ElementArenaScope::enter(&cx.element_arena);
+        let prev_scale = mem::replace(&mut self.scale_factor, scale_factor);
+        let prev_engine = self.layout_engine.replace(TaffyLayoutEngine::new());
+        self.invalidator.set_phase(DrawPhase::Prepaint);
+
+        let result = f(self, cx);
+
+        self.invalidator.set_phase(DrawPhase::None);
+        self.layout_engine = prev_engine;
+        self.scale_factor = prev_scale;
+        self.text_system().finish_frame();
+        arena_scope.exit(&cx.element_arena).clear(cx);
+        result
+    }
+
     /// This method should be called during `prepaint`. You can use
     /// the returned [Hitbox] during `paint` or in an event handler
     /// to determine whether the inserted hitbox was the topmost.
