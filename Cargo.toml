@@ -11,8 +11,8 @@ gpui-kit = "1.1.0"
 gpui-fps = "1.1.0"
 
 [dev-dependencies]
-gpui = { version = "=0.3.0", features = ["test-support"] }
-gpui_renderer_wgpu = "=0.3.0"
+gpui = { version = "=0.3.0", default-features = false, features = ["headless"] }
+gpui_renderer_wgpu = { version = "=0.3.0", default-features = false }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = "0.2.130"

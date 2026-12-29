@@ -55,6 +55,11 @@ default = [
     "windows-manifest",
 ]
 font-kit = []
+# Downstream extension (for `span-headless` / pure-layout headless execution):
+# exposes `HeadlessAppContext`, `TestDispatcher`, `TestPlatform`, and `TestWindow`
+# without pulling in heavy test or desktop dependencies (`proptest`, `postage`,
+# `futures-concurrency`, `wayland`, `x11`).
+headless = ["http_client/test-support"]
 hot-reload = [
     "dep:async-tungstenite",
     "dep:dioxus-cli-config",
@@ -71,6 +76,7 @@ screen-capture = [
 ]
 stacker = ["dep:stacksafe"]
 test-support = [
+    "headless",
     "bench_metrics?/test-support",
     "http_client/test-support",
     "wayland",

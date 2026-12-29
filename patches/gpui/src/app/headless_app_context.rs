@@ -11,13 +11,27 @@
 use crate::{
     AnyView, AnyWindowHandle, App, AppCell, AppContext, AssetSource, BackgroundExecutor, Bounds,
     Context, Entity, EntityId, ForegroundExecutor, Global, Pixels, PlatformHeadlessRenderer,
-    PlatformTextSystem, Render, Reservation, Size, Task, TestDispatcher, TestPlatform, TextSystem,
-    Window, WindowBounds, WindowHandle, WindowOptions,
-    app::{GpuiBorrow, GpuiMode, test_context::test_window},
+    PlatformTextSystem, Render, Reservation, Size, Task, TestDispatcher, TestPlatform, TestWindow,
+    TextSystem, Window, WindowBounds, WindowHandle, WindowOptions,
+    app::{GpuiBorrow, GpuiMode},
 };
 use anyhow::Result;
+#[cfg(any(test, feature = "test-support"))]
 use image::RgbaImage;
 use std::{future::Future, rc::Rc, sync::Arc, time::Duration};
+
+fn headless_test_window(app: &AppCell, window: AnyWindowHandle) -> TestWindow {
+    app.borrow_mut()
+        .windows
+        .get_mut(window.id)
+        .expect("window not found")
+        .as_deref_mut()
+        .expect("window is being updated")
+        .platform_window
+        .as_test()
+        .expect("window is not a TestWindow")
+        .clone()
+}
 
 /// A cross-platform headless app context for tests that need real text shaping.
 ///
@@ -136,7 +150,7 @@ impl HeadlessAppContext {
         window: AnyWindowHandle,
         scale_factor: f32,
     ) {
-        test_window(&self.app, window).simulate_scale_factor_change(scale_factor);
+        headless_test_window(&self.app, window).simulate_scale_factor_change(scale_factor);
     }
 
     /// Advances the simulated clock.
@@ -174,6 +188,7 @@ impl HeadlessAppContext {
     ///
     /// Requires that the context was created with a renderer factory that
     /// returns `Some` via [`HeadlessAppContext::with_platform`].
+    #[cfg(any(test, feature = "test-support"))]
     pub fn capture_screenshot(&mut self, window: AnyWindowHandle) -> Result<RgbaImage> {
         let mut app = self.app.borrow_mut();
         app.update_window(window, |_, window, _| window.render_to_image())?

@@ -28,14 +28,28 @@ resolver = "2"
 
 [features]
 bench-support = [
+    "wgpu",
     "gpui/bench-support",
     "dep:image",
 ]
-default = []
+# Downstream extension (for `span-headless` / pure-CPU headless text shaping):
+# gates GPU rendering crates (`wgpu`, `web-sys`, `js-sys`, `etagere`, `raw-window-handle`,
+# `bytemuck`) behind a default-enabled `wgpu` feature so headless/Workers WASM builds can
+# disable default features (`default-features = false`) and compile only `CosmicTextSystem`.
+default = ["wgpu"]
 font-kit = ["dep:font-kit"]
 test-support = [
+    "wgpu",
     "gpui/test-support",
     "dep:image",
+]
+wgpu = [
+    "dep:bytemuck",
+    "dep:etagere",
+    "dep:raw-window-handle",
+    "dep:wgpu",
+    "dep:js-sys",
+    "dep:web-sys",
 ]
 
 [lib]
@@ -53,12 +67,14 @@ version = "1.0.86"
 
 [dependencies.bytemuck]
 version = "1"
+optional = true
 
 [dependencies.cosmic-text]
 version = "0.19.0"
 
 [dependencies.etagere]
 version = "0.2"
+optional = true
 
 [dependencies.font-kit]
 version = "=0.3.0"
@@ -113,6 +129,7 @@ version = "1"
 
 [dependencies.raw-window-handle]
 version = "0.6"
+optional = true
 
 [dependencies.smallvec]
 version = "1.6"
@@ -174,22 +191,27 @@ features = [
     "wgsl",
     "webgpu",
 ]
+optional = true
 default-features = false
 
 [target.'cfg(not(any(target_os = "linux", target_os = "freebsd")))'.dependencies.wgpu]
 version = "31.0.1"
+optional = true
 default-features = true
 
 [target.'cfg(target_family = "wasm")'.dependencies.js-sys]
 version = "0.3"
+optional = true
 
 [target.'cfg(target_family = "wasm")'.dependencies.web-sys]
 version = "0.3"
 features = ["HtmlCanvasElement"]
+optional = true
 
 [target.'cfg(target_family = "wasm")'.dependencies.wgpu]
 version = "31.0.1"
 features = ["webgl"]
+optional = true
 default-features = false
 
 [lints.cargo]
