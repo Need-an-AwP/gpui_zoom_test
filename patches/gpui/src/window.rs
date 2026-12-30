@@ -6595,6 +6595,7 @@ impl Window {
         let arena_scope = ElementArenaScope::enter(&cx.element_arena);
         let prev_scale = mem::replace(&mut self.scale_factor, scale_factor);
         let prev_engine = self.layout_engine.replace(TaffyLayoutEngine::new());
+        let prev_line_layout_index = self.text_system.layout_index();
         self.invalidator.set_phase(DrawPhase::Prepaint);
 
         let result = f(self, cx);
@@ -6602,7 +6603,9 @@ impl Window {
         self.invalidator.set_phase(DrawPhase::None);
         self.layout_engine = prev_engine;
         self.scale_factor = prev_scale;
-        self.text_system().finish_frame();
+        // Truncate rather than calling `finish_frame()` so we don't swap away the
+        // `previous_frame.used_lines` slice referenced by `rendered_frame` cached indices.
+        self.text_system.truncate_layouts(prev_line_layout_index);
         arena_scope.exit(&cx.element_arena).clear(cx);
         result
     }
